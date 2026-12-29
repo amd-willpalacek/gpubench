@@ -137,6 +137,36 @@ desktop_alive() {
   if pgrep -x Hyprland >/dev/null 2>&1; then echo true; elif [ -n "${WAYLAND_DISPLAY:-}" ]; then echo false; else echo null; fi
 }
 
+linux_firmware() { # OS/system firmware version from device tree, else GPU kernel log
+  local prop dir path v
+  for prop in asahi,os-fw-version asahi,system-fw-version; do
+    if [ -n "${_GB_DT_CHOSEN_DIR:-}" ]; then
+      path="$_GB_DT_CHOSEN_DIR/$prop"
+      if [ -r "$path" ]; then
+        v=$(LC_ALL=C tr -d '\0\r\n' < "$path" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-40)
+        if [ -n "$v" ]; then printf '%s' "$v"; return; fi
+      fi
+    else
+      for dir in /proc/device-tree/chosen /sys/firmware/devicetree/base/chosen; do
+        path="$dir/$prop"
+        [ -r "$path" ] || continue
+        v=$(LC_ALL=C tr -d '\0\r\n' < "$path" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-40)
+        if [ -n "$v" ]; then printf '%s' "$v"; return; fi
+      done
+    fi
+  done
+  journalctl -k -b --no-hostname --no-pager -q 2>/dev/null |
+    grep -iE '(aurora|asahi|agx).*(firmware|fw).*version' | tail -1 |
+    LC_ALL=C awk '{
+      low = tolower($0)
+      if (match(low, /.*(firmware|fw)[^0-9]*/)) {
+        out = substr($0, RSTART + RLENGTH)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", out)
+        if (out != "") print substr(out, 1, 40)
+      }
+    }'
+}
+
 STATE_BEFORE=$(state_json)
 echo "record: $REC"
 # chunk order follows the plans
@@ -168,7 +198,7 @@ for c in $SEL; do
   fi
 done
 STATE_AFTER=$(state_json)
-FW=$(journalctl -k -b --no-hostname --no-pager -q 2>/dev/null | grep -iE '(aurora|asahi).*(firmware|fw).*version|firmware version' | tail -1 | sed 's/.*\(irmware\|fw\)[^0-9]*//I' | cut -c1-40)
+FW=$(linux_firmware)
 OSV=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-linux}")
 GPU_NAME=$(printf '%s' "$INFO" | sed -n 's/.*"device_name":"\([^"]*\)".*/\1/p')
 [ -n "$GPU_NAME" ] || GPU_NAME=$(printf '%s' "$INFO" | sed -n 's/.*"\(renderer\|adapter\)":"\([^"]*\)".*/\2/p') # gl and d3d

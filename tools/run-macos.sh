@@ -62,6 +62,23 @@ state_json() {
     loadavg "$(jstr "$(sysctl -n vm.loadavg 2>/dev/null)")"
 }
 
+macos_firmware() { # System Firmware Version (or OS Loader Version) from hardware profile
+  LC_ALL=C system_profiler SPHardwareDataType 2>/dev/null | LC_ALL=C awk -F': ' '
+    /^[[:space:]]*System Firmware Version:/ {
+      v = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (v != "") sys = v
+    }
+    /^[[:space:]]*OS Loader Version:/ {
+      v = $2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      if (v != "") loader = v
+    }
+    END {
+      out = (sys != "" ? sys : loader)
+      if (out != "") print substr(out, 1, 40)
+    }
+  '
+}
+
 STATE_BEFORE=$(state_json)
 PM_PID=""
 if sudo -n true 2>/dev/null; then
@@ -85,11 +102,12 @@ for c in $SEL; do
 done
 if [ -n "$PM_PID" ]; then sudo -n kill "$PM_PID" 2>/dev/null; fi
 STATE_AFTER=$(state_json)
+FW=$(macos_firmware)
 GPU_NAME=$(printf '%s' "$INFO" | sed -n 's/.*"device_name":"\([^"]*\)".*/\1/p')
 SUITE_SHA=$(cat "$BIN/SUITE_SHA" 2>/dev/null || echo unknown)
 jobj schema '"gpubench-record/1"' device "$(jstr "$DEVICE")" os '"macos"' \
   os_version "$(jstr "$(sw_vers -productVersion)")" os_build "$(jstr "$BUILD")" kernel "$(jstr "$(uname -v)")" \
-  kernel_module null driver "$INFO" mesa_sha null gpu "$(jobj name "$(jstr "$GPU_NAME")")" firmware null \
+  kernel_module null driver "$INFO" mesa_sha null gpu "$(jobj name "$(jstr "$GPU_NAME")")" firmware "$(jstr_or_null "$FW")" \
   date_utc "$(jstr "$START_ISO")" host "$(jstr "$(hostname)")" suite_sha "$(jstr "$SUITE_SHA")" \
   runner "$(jobj plans "$(jstr "$(set -f; for p in $PLANS; do printf '%s ' "${p#$ROOT/}"; done | sed 's/ $//')")" chunks "$(jstr "$(echo $SEL | tr ' ' ',')")" env "$(env_json)" duration_s "$(( $(date +%s) - T0 ))")" \
   state_before "$STATE_BEFORE" state_after "$STATE_AFTER" health null notes "$(jstr "$NOTE")" > "$REC/meta.json"
